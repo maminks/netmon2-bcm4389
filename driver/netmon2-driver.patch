@@ -1,0 +1,314 @@
+diff --git a/dhd.h b/dhd.h
+index ca49ae5..791488e 100644
+--- a/dhd.h
++++ b/dhd.h
+@@ -1904,6 +1904,7 @@ typedef struct {
+ typedef struct dhd_pkttag_fd {
+ 	uint16    flowid;   /* Flowring Id */
+ 	uint16    ifid;
++	uint8     monitor_tx; /* 1 = raw 802.11 frame from radiotap0 */
+ #ifdef DHD_SBN
+ 	uint8	  pkt_udr;
+ 	uint8	  pad;
+@@ -1926,6 +1927,9 @@ typedef struct dhd_pkttag_fd {
+ #define DHD_PKTTAG_FD(pkt)          ((dhd_pkttag_fd_t *)(PKTTAG(pkt)))
+ 
+ #define DHD_PKT_GET_FLOWID(pkt)     ((DHD_PKTTAG_FD(pkt))->flowid)
++#define DHD_PKTTAG_SET_MONITOR_TX(pkt) (DHD_PKTTAG_FD(pkt)->monitor_tx = 1)
++#define DHD_PKTTAG_CLR_MONITOR_TX(pkt) (DHD_PKTTAG_FD(pkt)->monitor_tx = 0)
++#define DHD_PKTTAG_MONITOR_TX(pkt)     (DHD_PKTTAG_FD(pkt)->monitor_tx)
+ #define DHD_PKT_SET_FLOWID(pkt, pkt_flowid) \
+ 	DHD_PKTTAG_FD(pkt)->flowid = (uint16)(pkt_flowid)
+ 
+diff --git a/dhd_linux.c b/dhd_linux.c
+index 857e8d3..1f97917 100644
+--- a/dhd_linux.c
++++ b/dhd_linux.c
+@@ -5439,7 +5439,32 @@ typedef struct dhd_mon_dev_priv {
+ static netdev_tx_t
+ dhd_monitor_start(struct sk_buff *skb, struct net_device *dev)
+ {
+-	PKTFREE(NULL, skb, FALSE);
++	dhd_info_t *dhd = DHD_MON_DEV_INFO(dev);
++	dhd_pub_t *dhdp;
++	void *pkt;
++	uint len;
++
++	if (!dhd || !skb)
++		goto drop;
++	dhdp = &dhd->pub;
++	if (!dhdp->up)
++		goto drop;
++
++	len = skb->len;
++	if (!len || len > MAX_MTU_SZ)
++		goto drop;
++
++	pkt = PKTGET(dhdp->osh, len, TRUE);
++	if (!pkt)
++		goto drop;
++
++	memcpy(PKTDATA(dhdp->osh, pkt), skb->data, len);
++	PKTSETLEN(dhdp->osh, pkt, len);
++	(void)__dhd_sendpkt(dhdp, 0, pkt, TRUE);
++	DHD_MON_DEV_STATS(dev).tx_packets++;
++
++drop:
++	dev_kfree_skb(skb);
+ 	return NETDEV_TX_OK;
+ }
+ 
+@@ -5453,7 +5478,10 @@ dhd_set_monitor_ioctl(dhd_pub_t *dhdp, bool val)
+ 
+ 	DHD_TRACE(("%s: val %d\n", __FUNCTION__, val));
+ 
+-	if ((ret = dhd_wl_ioctl_cmd(dhdp, WLC_SET_MONITOR, &monitor,
++	/* netmon2: 20.101.91 expects the WLC_SET_MONITOR ioctl (108), like
++	 * nexutil -m2; the "monitor" iovar is not registered in this ROM.
++	 */
++	if ((ret = dhd_wl_ioctl_cmd(dhdp, WLC_SET_MONITOR, (char *)&monitor,
+ 			sizeof(monitor), TRUE, 0)) != 0) {
+ 		DHD_ERROR(("%s Failed to set monitor mode, err %d\n",
+ 			__FUNCTION__, ret));
+@@ -5477,12 +5505,7 @@ dhd_monitor_open(struct net_device *net)
+ 		return BCME_ERROR;
+ 	}
+ 
+-	if (!dhd->pub.monitor_enable) {
+-		DHD_ERROR(("%s: Monitor mode is not enabled in FW cap\n",
+-			__FUNCTION__));
+-		return BCME_ERROR;
+-	}
+-
++	/* Ask the firmware directly instead of trusting the advertised cap. */
+ 	ret = dhd_set_monitor_ioctl(&dhd->pub, TRUE);
+ 	if (ret) {
+ 		DHD_ERROR(("%s: Set monitor mode IOCTL failed.\n", __FUNCTION__));
+@@ -5503,12 +5526,6 @@ dhd_monitor_stop(struct net_device *net)
+ 		return BCME_ERROR;
+ 	}
+ 
+-	if (!dhd->pub.monitor_enable) {
+-		DHD_ERROR(("%s: Monitor mode is not enabled in FW cap\n",
+-			__FUNCTION__));
+-		return BCME_ERROR;
+-	}
+-
+ 	ret = dhd_set_monitor_ioctl(&dhd->pub, FALSE);
+ 	if (ret) {
+ 		DHD_ERROR(("%s: Set monitor mode IOCTL failed.\n", __FUNCTION__));
+@@ -11524,7 +11541,7 @@ dhd_optimised_preinit_ioctls(dhd_pub_t * dhd)
+ 		if (memblock) {
+ 			dhd_free_download_buffer(dhd, memblock, len);
+ 		}
+-	} while (0);
++	} while (retry--);
+ #endif /* DHD_SUPPORT_VFS_CALL */
+ #endif /* WRITE_WLANINFO */
+ 
+@@ -11636,13 +11653,11 @@ dhd_optimised_preinit_ioctls(dhd_pub_t * dhd)
+ 			__FUNCTION__, ret2));
+ 	}
+ #endif /* HOST_RADIOTAP_CONV */
+-	if (FW_SUPPORTED(dhd, monitor)) {
+-		dhd->monitor_enable = TRUE;
+-		DHD_ERROR(("%s: Monitor mode is enabled in FW cap\n", __FUNCTION__));
+-	} else {
+-		dhd->monitor_enable = FALSE;
+-		DHD_ERROR(("%s: Monitor mode is not enabled in FW cap\n", __FUNCTION__));
+-	}
++	/* Monitor support is decided lazily, not forced here: radiotap0 is
++	 * always registered as a netdev, and dhd_monitor_open() issues
++	 * WLC_SET_MONITOR when it is brought up. The firmware reply is the
++	 * real capability test, so no global flag is flipped at boot.
++	 */
+ #endif /* WL_MONITOR */
+ 
+ 	/* store the preserve log set numbers */
+@@ -13339,13 +13354,11 @@ dhd_legacy_preinit_ioctls(dhd_pub_t *dhd)
+ 			__FUNCTION__, ret2));
+ 	}
+ #endif /* HOST_RADIOTAP_CONV */
+-	if (FW_SUPPORTED(dhd, monitor)) {
+-		dhd->monitor_enable = TRUE;
+-		DHD_ERROR(("%s: Monitor mode is enabled in FW cap\n", __FUNCTION__));
+-	} else {
+-		dhd->monitor_enable = FALSE;
+-		DHD_ERROR(("%s: Monitor mode is not enabled in FW cap\n", __FUNCTION__));
+-	}
++	/* Monitor support is decided lazily, not forced here: radiotap0 is
++	 * always registered as a netdev, and dhd_monitor_open() issues
++	 * WLC_SET_MONITOR when it is brought up. The firmware reply is the
++	 * real capability test, so no global flag is flipped at boot.
++	 */
+ #endif /* WL_MONITOR */
+ 
+ 	/* store the preserve log set numbers */
+@@ -14805,10 +14818,9 @@ _dhd_module_init(void)
+ 				break;
+ 			}
+ #endif /* CONFIG_ARCH_WAIPIO || CONFIG_SOC_S5E9925 */
+-			DHD_ERROR(("%s: Failed to load the driver, try cnt %d\n",
+-				__FUNCTION__, retry));
+-			strlcpy(firmware_path, fw_bak_path, sizeof(firmware_path));
+-			strlcpy(nvram_path, nv_bak_path, sizeof(nvram_path));
++			DHD_ERROR(("%s: register_drv failed err=%d, no retry\n",
++				__FUNCTION__, err));
++			break;
+ 		}
+ 	} while (retry--);
+ 
+diff --git a/dhd_linux_lb.c b/dhd_linux_lb.c
+index b2c0bef..7dfcd2b 100644
+--- a/dhd_linux_lb.c
++++ b/dhd_linux_lb.c
+@@ -1321,7 +1321,7 @@ BCMFASTPATH(dhd_lb_sendpkt)(dhd_info_t *dhd, struct net_device *net,
+ 	/* If the feature is disabled run-time do TX from here */
+ 	if (atomic_read(&dhd->lb_txp_active) == 0) {
+ 		DHD_LB_STATS_PERCPU_ARR_INCR(dhd->txp_percpu_run_cnt);
+-		 return __dhd_sendpkt(&dhd->pub, ifidx, skb);
++		 return __dhd_sendpkt(&dhd->pub, ifidx, skb, FALSE);
+ 	}
+ 
+ 	/* Store the address of net device and interface index in the Packet tag */
+@@ -1381,7 +1381,7 @@ dhd_lb_tx_process(dhd_info_t *dhd)
+ 		DHD_TRACE(("Processing skb %p for net %p index %d \r\n", skb,
+ 			net, ifidx));
+ 
+-		__dhd_sendpkt(&dhd->pub, ifidx, skb);
++		__dhd_sendpkt(&dhd->pub, ifidx, skb, FALSE);
+ 
+ 		if (cnt >= DHD_LB_TXBOUND) {
+ 			resched = TRUE;
+diff --git a/dhd_linux_priv.h b/dhd_linux_priv.h
+index 4af828d..e9aa607 100644
+--- a/dhd_linux_priv.h
++++ b/dhd_linux_priv.h
+@@ -462,7 +462,7 @@ extern void dhd_sysfs_exit(dhd_info_t *dhd);
+ extern void dhd_dbg_ring_proc_create(dhd_pub_t *dhdp);
+ extern void dhd_dbg_ring_proc_destroy(dhd_pub_t *dhdp);
+ 
+-int __dhd_sendpkt(dhd_pub_t *dhdp, int ifidx, void *pktbuf);
++int __dhd_sendpkt(dhd_pub_t *dhdp, int ifidx, void *pktbuf, bool mon_tx);
+ 
+ void dhd_dpc_tasklet_dispatcher_work(struct work_struct * work);
+ #if defined(DHD_LB)
+diff --git a/dhd_linux_tx.c b/dhd_linux_tx.c
+index b5a3f2c..8b05f27 100644
+--- a/dhd_linux_tx.c
++++ b/dhd_linux_tx.c
+@@ -183,7 +183,7 @@ dhd_tx_start_queues(struct net_device *net)
+ }
+ 
+ int
+-BCMFASTPATH(__dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf)
++BCMFASTPATH(__dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf, bool mon_tx)
+ {
+ 	int ret = BCME_OK;
+ 	dhd_info_t *dhd = (dhd_info_t *)(dhdp->info);
+@@ -193,6 +193,14 @@ BCMFASTPATH(__dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf)
+ 	unsigned long flags;
+ 	uint datalen;
+ 
++	/* Every packet gets an explicit value: never leave this field to the
++	 * recycled skb->cb contents.
++	 */
++	if (mon_tx)
++		DHD_PKTTAG_SET_MONITOR_TX(pktbuf);
++	else
++		DHD_PKTTAG_CLR_MONITOR_TX(pktbuf);
++
+ 	DHD_GENERAL_LOCK(dhdp, flags);
+ 	ifp = dhd_get_ifp(dhdp, ifidx);
+ 	if (!ifp || ifp->del_in_progress) {
+@@ -515,7 +523,7 @@ BCMFASTPATH(dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf)
+ 	}
+ 	DHD_GENERAL_UNLOCK(dhdp, flags);
+ 
+-	ret = __dhd_sendpkt(dhdp, ifidx, pktbuf);
++	ret = __dhd_sendpkt(dhdp, ifidx, pktbuf, FALSE);
+ 
+ #ifdef DHD_PCIE_RUNTIMEPM
+ exit:
+@@ -931,7 +939,7 @@ BCMFASTPATH(dhd_start_xmit)(struct sk_buff *skb, struct net_device *net)
+ #if defined(DHD_LB_TXP)
+ 	ret = dhd_lb_sendpkt(dhd, net, ifidx, pktbuf);
+ #else
+-	ret = __dhd_sendpkt(&dhd->pub, ifidx, pktbuf);
++	ret = __dhd_sendpkt(&dhd->pub, ifidx, pktbuf, FALSE);
+ #endif
+ 	BCM_REFERENCE(ret);
+ 
+diff --git a/dhd_linux_tx.h b/dhd_linux_tx.h
+index e6f8806..267b16e 100644
+--- a/dhd_linux_tx.h
++++ b/dhd_linux_tx.h
+@@ -28,7 +28,7 @@
+ #define _dhd_linux_tx_h_
+ void dhd_tx_stop_queues(struct net_device *net);
+ void dhd_tx_start_queues(struct net_device *net);
+-int BCMFASTPATH(__dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf);
++int BCMFASTPATH(__dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf, bool mon_tx);
+ int BCMFASTPATH(dhd_sendpkt)(dhd_pub_t *dhdp, int ifidx, void *pktbuf);
+ #ifdef DHD_MQ
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+diff --git a/dhd_msgbuf.c b/dhd_msgbuf.c
+index 5ad46b0..93437d3 100644
+--- a/dhd_msgbuf.c
++++ b/dhd_msgbuf.c
+@@ -7130,13 +7130,11 @@ BCMFASTPATH(dhd_prot_process_msgbuf_rxcpl)(dhd_pub_t *dhd, int ringtype, uint32
+ 
+ #if defined(WL_MONITOR)
+ 			if (dhd_monitor_enabled(dhd, ifidx)) {
+-				if (msg->flags & BCMPCIE_PKT_FLAGS_FRAME_802_11) {
+-					dhd_rx_mon_pkt(dhd, msg, pkt, ifidx);
+-					continue;
+-				} else {
+-					DHD_ERROR(("Received non 802.11 packet, "
+-						"when monitor mode is enabled\n"));
+-				}
++				/* NMON: the firmware monitor hook hands frames over
++				 * without the 802.11 completion flag; deliver them
++				 * to the monitor device anyway. */
++				dhd_rx_mon_pkt(dhd, msg, pkt, ifidx);
++				continue;
+ #ifdef DBG_PKT_MON
+ 			} else {
+ 				if (msg->flags & BCMPCIE_PKT_FLAGS_FRAME_802_11) {
+@@ -8451,6 +8449,7 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
+ 	uint8 dhd_igmp = FALSE;
+ 	bool host_sfh_llc_reqd = dhd->host_sfhllc_supported;
+ 	bool llc_inserted = FALSE;
++	bool mon_tx = DHD_PKTTAG_MONITOR_TX(PKTBUF);
+ 
+ 	BCM_REFERENCE(llc_inserted);
+ #ifdef PCIE_INB_DW
+@@ -8554,6 +8553,7 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
+ 	pktdata = PKTDATA(dhd->osh, PKTBUF);
+ 	pktlen  = PKTLEN(dhd->osh, PKTBUF);
+ 
++	if (!mon_tx) {
+ 	/* TODO: XXX: re-look into dropped packets */
+ 	DHD_DBG_PKT_MON_TX(dhd, PKTBUF, pktid, FRAME_TYPE_ETHERNET_II, 0);
+ 
+@@ -8584,6 +8584,8 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
+ 		pktdata = PKTPULL(dhd->osh, PKTBUF, ETHER_HDR_LEN);
+ 	}
+ 
++	}
++
+ 	/* Map the data pointer to a DMA-able address */
+ 	pa = DMA_MAP(dhd->osh, PKTDATA(dhd->osh, PKTBUF), pktlen, DMA_TX, PKTBUF, 0);
+ 
+@@ -8655,7 +8657,10 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
+ 	txdesc->cmn_hdr.if_id = ifidx;
+ 	txdesc->cmn_hdr.flags = ring->current_phase;
+ 
+-	txdesc->flags |= BCMPCIE_PKT_FLAGS_FRAME_802_3;
++	if (mon_tx)
++		txdesc->flags |= BCMPCIE_PKT_FLAGS_FRAME_802_11;
++	else
++		txdesc->flags |= BCMPCIE_PKT_FLAGS_FRAME_802_3;
+ 	prio = (uint8)PKTPRIO(PKTBUF);
+ 
+ #ifdef EXT_STA

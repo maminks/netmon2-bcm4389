@@ -1,0 +1,18 @@
+diff --git a/dhd_linux.c b/dhd_linux.c
+index 9a74cf2..1f97917 100644
+--- a/dhd_linux.c
++++ b/dhd_linux.c
+@@ -5478,8 +5478,11 @@ dhd_set_monitor_ioctl(dhd_pub_t *dhdp, bool val)
+ 
+ 	DHD_TRACE(("%s: val %d\n", __FUNCTION__, val));
+ 
+-	if ((ret = dhd_wl_ioctl_set_intiovar(dhdp, "monitor", monitor,
+-			WLC_SET_VAR, TRUE, 0)) != 0) {
++	/* netmon2: 20.101.91 expects the WLC_SET_MONITOR ioctl (108), like
++	 * nexutil -m2; the "monitor" iovar is not registered in this ROM.
++	 */
++	if ((ret = dhd_wl_ioctl_cmd(dhdp, WLC_SET_MONITOR, (char *)&monitor,
++			sizeof(monitor), TRUE, 0)) != 0) {
+ 		DHD_ERROR(("%s Failed to set monitor mode, err %d\n",
+ 			__FUNCTION__, ret));
+ 	} else {

@@ -1,0 +1,17 @@
+Channel stub @ 0x320D80 (18 bytes) and the call patch @ 0x286888.
+Assembled once with keystone (thumb, armv7-a); kept as bytes so the build
+needs no assembler.
+
+  0x320D80: 10b5        push {r4, lr}
+            0446        mov  r4, r0          ; r0 = wlc_monitor_info *mi
+            2368        ldr  r3, [r4]         ; mi->wlc
+            b3f83a32    ldrh r3, [r3, #0x23a] ; wlc->chanspec
+            2383        strh r3, [r4, #0x18]  ; mi->chanspec
+            04f612ff    bl   0x125BB4         ; ROM wlc_monitor_phy_cal
+            10bd        pop  {r4, pc}
+
+  0x286888: 9ff694f9    bl 0x125BB4   ->  9af07afa  bl 0x320D80
+            (inside wlc, not wlc_set_chanspec)
+
+Bytes: 10b504462368b3f83a32238304f612ff10bd
+Patch: 9af07afa
