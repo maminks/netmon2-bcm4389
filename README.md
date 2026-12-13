@@ -68,6 +68,7 @@ nhtool wlan0 inject probe.bin         # ioctl 408, plain 802.11 frame
 | Injection release | 9/10 frames on air, 6 Mbit/s, ch6 |
 | Injection debug | 8/10 frames on air |
 | Soak | 500/500 queued, 0 rejects, 0 traps; 355/500 captured on air |
+| Scan-reject (driver) | scans rejected while monitor is active; 852/852 frames on ch2, 22 rejects / 20 s |
 
 Evidence: `evidence/pcaps/*.pcap` вЂ” see `evidence/README.md`.
 Details: `docs/RESULTS.md`.

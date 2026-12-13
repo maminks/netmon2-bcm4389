@@ -312,3 +312,28 @@ index 5ad46b0..93437d3 100644
  	prio = (uint8)PKTPRIO(PKTBUF);
  
  #ifdef EXT_STA
+
+diff --git a/wl_cfgscan.c b/wl_cfgscan.c
+--- a/wl_cfgscan.c
++++ b/wl_cfgscan.c
+@@ -98,6 +98,8 @@
+ #define WPS_REQ_TYPE_ENROLLEE 0x01
+ #define SCAN_WAKE_LOCK_MARGIN_MS 500
+ 
++extern bool dhd_monitor_enabled(dhd_pub_t *dhd, int ifidx);
++
+ #if defined(WL_CFG80211_P2P_DEV_IF)
+ #define CFG80211_READY_ON_CHANNEL(cfgdev, cookie, channel, channel_type, duration, flags) \
+ 	cfg80211_ready_on_channel(cfgdev, cookie, channel, duration, GFP_KERNEL);
+@@ -2766,6 +2768,11 @@
+ 
+ 	WL_DBG(("Enter\n"));
+ 	RETURN_EIO_IF_NOT_UP(cfg);
++	/* netmon2: do not let Android scans steal the radio from the monitor channel */
++	if (dhd_monitor_enabled((dhd_pub_t *)(cfg->pub), 0)) {
++		WL_ERR(("scan rejected: monitor mode active\n"));
++		return -EBUSY;
++	}
+ 
+ #ifdef DHD_IFDEBUG
+ #ifdef WL_CFG80211_P2P_DEV_IF
